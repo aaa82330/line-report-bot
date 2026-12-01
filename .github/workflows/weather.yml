@@ -2,10 +2,10 @@ name: 天氣日報
 
 on:
   schedule:
-    # cron 用 UTC。11:00 UTC = 台灣時間 19:00
+    # cron 用 UTC。10:23 UTC = 台灣時間 18:23（避開整點，整點 GitHub 最塞）
     # 每天都發送（含國定假日、休假日）
     # 提早觸發是因為 GitHub 排程常延遲，程式會自己等到台灣時間 20:00 才發送
-    - cron: "0 11 * * *"
+    - cron: "23 10 * * *"
   workflow_dispatch: # 可在 Actions 頁面手動執行（立即發送，用來測試）
     inputs:
       dry_run:
