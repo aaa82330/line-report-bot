@@ -53,7 +53,26 @@ def show(title, data, limit=4000):
     print(json.dumps(data, ensure_ascii=False, indent=1)[:limit])
 
 
+def line_quota():
+    """印出 LINE 本月訊息額度與已用則數（只查詢，不推送）。"""
+    line_token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN")
+    if not line_token:
+        return
+    print("\n===== LINE 本月額度 =====")
+    for label, path in [("額度", "quota"), ("本月已用", "quota/consumption")]:
+        req = urllib.request.Request(f"https://api.line.me/v2/bot/message/{path}",
+                                     headers={"Authorization": f"Bearer {line_token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                print(f"{label}：{resp.read().decode()}")
+        except Exception as e:  # noqa: BLE001
+            print(f"{label}：查詢失敗 {e}")
+
+
 def main():
+    line_quota()
+    if os.getenv("ONLY_QUOTA") == "1":
+        return
     token = get_token()
     print("TDX 登入成功")
     trains = [t for t in os.getenv("TRAINS", "4152,4191").replace(" ", "").split(",") if t and t != "none"]

@@ -4,7 +4,7 @@ on:
   workflow_dispatch: # 只能手動執行，不推 LINE
     inputs:
       trains:
-        description: "車次（逗號分隔；填 none 只查全線即時資料）"
+        description: "車次（逗號分隔；填 none 只查全線即時資料；填 quota 只查 LINE 額度）"
         default: "4152,4191"
 
 jobs:
@@ -19,3 +19,5 @@ jobs:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
           TRAINS: ${{ inputs.trains }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          ONLY_QUOTA: ${{ inputs.trains == 'quota' && '1' || '0' }}
