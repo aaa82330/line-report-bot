@@ -7,6 +7,7 @@
 
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
 
@@ -27,6 +28,7 @@ def get_token():
 
 
 def get(token, path, **params):
+    time.sleep(2)  # TDX 免費帳號有每秒次數限制，查太快會被擋（429）
     params.setdefault("$format", "JSON")
     url = f"{API}{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
@@ -48,18 +50,28 @@ def main():
     print("TDX 登入成功")
     trains = os.getenv("TRAINS", "4152,4191").split(",")
 
-    for name in ["鶯歌", "臺北"]:
-        show(f"車站 {name}", get(token, "/v3/Rail/TRA/Station",
-                               **{"$filter": f"StationName/Zh_tw eq '{name}'",
-                                  "$select": "StationID,StationName"}), 800)
-
     for no in trains:
         no = no.strip()
-        show(f"{no} 今日時刻表", get(token, f"/v3/Rail/TRA/DailyTrainTimetable/Today/TrainNo/{no}"))
-        show(f"{no} 列車即時位置(v3)", get(token, f"/v3/Rail/TRA/TrainLiveBoard/TrainNo/{no}"), 2000)
+        data = get(token, f"/v3/Rail/TRA/DailyTrainTimetable/Today/TrainNo/{no}")
+        print(f"\n===== {no} 今日時刻表 =====")
+        for t in data.get("TrainTimetables", []):
+            info = t["TrainInfo"]
+            print(f"車種={info['TrainTypeName']['Zh_tw']} "
+                  f"{info['StartingStationName']['Zh_tw']}→{info['EndingStationName']['Zh_tw']} "
+                  f"停駛={info.get('SuspendedFlag')} 備註={info.get('Note')}")
+            for s in t["StopTimes"]:
+                print(f"  {s['StopSequence']:>2} {s['StationID']} {s['StationName']['Zh_tw']}"
+                      f" 到{s['ArrivalTime']} 開{s['DepartureTime']} 停駛={s.get('SuspendedFlag')}")
+        if "錯誤" in data or not data.get("TrainTimetables"):
+            show(f"{no} 今日時刻表（原始）", data, 1500)
+        show(f"{no} 列車即時位置(v3)", get(token, f"/v3/Rail/TRA/TrainLiveBoard/TrainNo/{no}"), 1500)
         show(f"{no} 誤點(v2)", get(token, "/v2/Rail/TRA/LiveTrainDelay",
-                                  **{"$filter": f"TrainNo eq '{no}'"}), 1000)
+                                  **{"$filter": f"TrainNo eq '{no}'"}), 800)
 
+    # 看格式用：全線目前行駛中的前 2 班
+    live = get(token, "/v3/Rail/TRA/TrainLiveBoard", **{"$top": "2"})
+    show("全線即時位置（前 2 班，看格式用）", live, 2500)
+    show("全線誤點 v2（前 2 班）", get(token, "/v2/Rail/TRA/LiveTrainDelay", **{"$top": "2"}), 1000)
     show("營運通阻(v3 Alert)", get(token, "/v3/Rail/TRA/Alert"), 3000)
 
 
