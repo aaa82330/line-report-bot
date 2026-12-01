@@ -1,0 +1,22 @@
+name: 天氣日報
+
+on:
+  schedule:
+    # cron 用 UTC。11:00 UTC = 台灣時間 19:00
+    # 每天都發送（含國定假日、休假日）
+    # 提早觸發是因為 GitHub 排程常延遲，程式會自己等到台灣時間 20:00 才發送
+    - cron: "0 11 * * *"
+  workflow_dispatch: # 可在 Actions 頁面手動執行（立即發送，用來測試）
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: 發送天氣日報
+        run: python3 weather_report.py
+        env:
+          CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          SKIP_WAIT: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
