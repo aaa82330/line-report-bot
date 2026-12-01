@@ -14,9 +14,12 @@ on:
         options: [am, pm]
         default: am
       dry_run:
-        description: "只印出內容、不推 LINE"
+        description: "只檢查卡片格式、不推 LINE"
         type: boolean
         default: false
+      fake_delay:
+        description: "模擬誤點分鐘數（測試卡片用，空白＝用真實資料）"
+        default: ""
 
 jobs:
   report:
@@ -33,3 +36,4 @@ jobs:
           TRIP: ${{ inputs.trip }}
           TEST: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          FAKE_DELAY: ${{ inputs.fake_delay }}

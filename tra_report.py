@@ -44,6 +44,7 @@ MAX_MONITOR_HOURS = 3    # 盯車最久時間（保險）
 TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
 TDX_API = "https://tdx.transportdata.tw/api/basic"
 LINE_BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"
+LINE_VALIDATE_URL = "https://api.line.me/v2/bot/message/validate/broadcast"  # 只檢查格式，不送出
 CALENDAR_DATASET_URL = "https://data.gov.tw/api/v2/rest/dataset/14718"
 # 政府資料開放平臺會擋 Python 預設的連線身分（403），改用一般瀏覽器身分
 BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -329,16 +330,18 @@ def build_message(trip, snap, day, update=False, prev_delay=None):
 
 def send(message):
     log(message["altText"])
-    if os.getenv("DRY_RUN") == "1":
-        log("（DRY_RUN：不推 LINE）")
-        return
+    dry = os.getenv("DRY_RUN") == "1"
     body = json.dumps({"messages": [message]}).encode("utf-8")
     req = urllib.request.Request(
-        LINE_BROADCAST_URL, data=body, method="POST",
+        LINE_VALIDATE_URL if dry else LINE_BROADCAST_URL, data=body, method="POST",
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {os.environ['LINE_CHANNEL_ACCESS_TOKEN']}"})
-    http_json(req, retries=2)
-    log("已發送給所有 LINE 好友")
+    try:
+        http_json(req, retries=1)
+    except urllib.error.HTTPError as e:
+        log(f"LINE 回覆錯誤：{e.read().decode('utf-8', 'replace')}")
+        raise
+    log("（DRY_RUN：LINE 檢查卡片格式通過，沒有送出）" if dry else "已發送給所有 LINE 好友")
 
 
 # ---------- 主流程 ----------
@@ -382,6 +385,14 @@ def main():
         log("今日時刻表查不到這班車（或沒停靠上下車站），以停駛通報")
     elif not test and datetime.datetime.now(TZ) > snap["tt"]["arr_to"] + datetime.timedelta(minutes=30):
         log("GitHub 延遲太久，列車早已到站，不再推送")
+        return
+    fake = os.getenv("FAKE_DELAY", "")
+    if test and fake.isdigit() and snap["tt"]:
+        # 測試用：模擬列車誤點，檢查誤點卡與誤點更新卡的格式
+        snap["live"] = {"delay": int(fake), "station_id": trip["from"][0],
+                        "station": trip["from"][1], "status": "進站中"}
+        send(build_message(trip, snap, day))
+        send(build_message(trip, snap, day, update=True, prev_delay=0))
         return
     send(build_message(trip, snap, day))
     if test:
