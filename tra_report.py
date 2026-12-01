@@ -3,7 +3,7 @@
 班次（台灣時間，只在人事行政總處辦公日曆的「上班日」推；週末、國定假日不推，補班日要推）：
   去程 06:40 推 4152（鶯歌→臺北）
   回程 17:00 推 4191（臺北→鶯歌）
-定時報推出後，每 2 分鐘查一次，直到列車到達下車站。以下情況再推「誤點更新」卡：
+定時報推出後，每 2 分鐘查一次，直到列車從上車站開出（使用者已上車）。以下情況再推「誤點更新」卡：
   1. 從未滿 5 分變成誤點 5 分以上
   2. 誤點分鐘數比上次通報多或少 5 分以上
   3. 停駛
@@ -232,13 +232,13 @@ def status_of(snap):
     return ("late" if live["delay"] >= DELAY_ALERT else "ok"), live["delay"]
 
 
-def passed_destination(snap, trip):
-    """列車已經過下車站（離站，或已在下車站之後的車站）。"""
+def left_boarding(snap, trip):
+    """列車已從上車站開出（上車站顯示已離站，或已在上車站之後的車站）＝使用者已上車。"""
     tt, live = snap["tt"], snap["live"]
     if not tt or not live or live["station_id"] not in tt["seq"]:
         return False
-    here, dest = tt["seq"][live["station_id"]], tt["seq"][trip["to"][0]]
-    return here > dest or (here == dest and live["status"] in ("停靠中", "已離站"))
+    here, board = tt["seq"][live["station_id"]], tt["seq"][trip["from"][0]]
+    return here > board or (here == board and live["status"] == "已離站")
 
 
 # ---------- LINE 卡片（Q 版） ----------
@@ -398,7 +398,7 @@ def main():
     if test:
         return
 
-    # 盯車：到達下車站為止
+    # 盯車：列車從上車站開出（已上車）為止
     prev_kind, prev_delay = status_of(snap)
     deadline = datetime.datetime.now(TZ) + datetime.timedelta(hours=MAX_MONITOR_HOURS)
     while prev_kind != "stop" and datetime.datetime.now(TZ) < deadline:
@@ -415,12 +415,12 @@ def main():
             prev_kind, prev_delay = kind, delay
         elif kind in ("ok", "late") and prev_kind == "wait":
             prev_kind = kind  # 發車了但沒達通報門檻，不推，只更新狀態
-        if passed_destination(snap, trip):
-            log("列車已到達下車站，結束盯車")
+        if left_boarding(snap, trip):
+            log("列車已從上車站開出（已上車），結束盯車")
             break
         tt = snap["tt"]
-        if tt and datetime.datetime.now(TZ) > tt["arr_to"] + datetime.timedelta(minutes=(delay or 0) + 20):
-            log("已超過預計到站時間，結束盯車")
+        if tt and datetime.datetime.now(TZ) > tt["dep"] + datetime.timedelta(minutes=(delay or 0) + 20):
+            log("已超過預計開車時間 20 分，結束盯車")
             break
 
 
