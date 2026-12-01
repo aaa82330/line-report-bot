@@ -4,7 +4,7 @@ on:
   workflow_dispatch: # 只能手動執行，不推 LINE
     inputs:
       trains:
-        description: "車次（逗號分隔）"
+        description: "車次（逗號分隔；填 none 只查全線即時資料）"
         default: "4152,4191"
 
 jobs:

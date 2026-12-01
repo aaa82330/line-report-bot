@@ -8,6 +8,7 @@
 import json
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -33,11 +34,18 @@ def get(token, path, **params):
     url = f"{API}{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                "Accept-Encoding": "identity"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read())
-    except Exception as e:  # noqa: BLE001
-        return {"錯誤": str(e)}
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 3:
+                return {"錯誤": str(e)}
+            wait = int(e.headers.get("Retry-After") or 0) or 15 * (attempt + 1)
+            print(f"（被擋 429，TDX 回覆 Retry-After={e.headers.get('Retry-After')}，等 {wait} 秒重試）")
+            time.sleep(wait)
+        except Exception as e:  # noqa: BLE001
+            return {"錯誤": str(e)}
 
 
 def show(title, data, limit=4000):
@@ -48,7 +56,7 @@ def show(title, data, limit=4000):
 def main():
     token = get_token()
     print("TDX 登入成功")
-    trains = os.getenv("TRAINS", "4152,4191").split(",")
+    trains = [t for t in os.getenv("TRAINS", "4152,4191").replace(" ", "").split(",") if t and t != "none"]
 
     for no in trains:
         no = no.strip()
