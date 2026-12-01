@@ -22,6 +22,8 @@ CITIES = ["臺北市", "桃園市"]
 SEND_HOUR, SEND_MINUTE = 20, 0
 CWA_URL = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001"
 LINE_BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"  # 傳給所有好友
+LINE_VALIDATE_URL = "https://api.line.me/v2/bot/message/validate/broadcast"  # 只檢查格式，不送出
+TITLE_CITY = "桃園市"  # 標題天氣圖案以這個城市為準
 WEEKDAYS = "一二三四五六日"
 UMBRELLA_POP = 50  # 明日白天或明日晚上降雨機率達此值就提醒帶傘
 
@@ -187,10 +189,32 @@ def city_column(name, periods):
     }
 
 
+def title_icons(periods):
+    """標題右邊的天氣圖案，以桃園市為準：白天 →（午後）→ 晚上。
+    天氣相同就合併成一個（用白天的圖案，所以整天晴只有一個太陽）；
+    不同就用 ➜ 連起來，晚上晴天顯示月亮。"""
+    seq = []  # (天氣種類, 顯示圖案)；種類一律用白天圖案比較，避免晴天晚上被當成不同天氣
+    for p in periods:
+        parts = [p["wx"]]
+        if not p["night"] and "午後" in p["wx"]:  # 例如「多雲午後短暫雷陣雨」拆成兩段
+            i = p["wx"].index("午後")
+            parts = [s for s in (p["wx"][:i], p["wx"][i:]) if s]
+        for wx in parts:
+            kind = wx_emoji(wx, False)
+            if not seq or seq[-1][0] != kind:
+                seq.append((kind, wx_emoji(wx, p["night"])))
+    if len(seq) == 1:
+        return seq[0][0]
+    return " ➜ ".join(icon for _, icon in seq) or "☀️"
+
+
 def build_message(forecast):
     now = datetime.datetime.now(TZ)
     tomorrow = now.date() + datetime.timedelta(days=1)
     date_text = f"明日 {tomorrow:%m/%d}（{WEEKDAYS[tomorrow.weekday()]}）"
+    icons = "☀️"
+    if TITLE_CITY in forecast:
+        icons = title_icons(parse_tomorrow(forecast[TITLE_CITY], tomorrow)) or "☀️"
 
     columns, alt_parts = [], []
     for city in CITIES:
@@ -207,8 +231,8 @@ def build_message(forecast):
             "type": "box", "layout": "vertical", "backgroundColor": C_HEADER,
             "paddingAll": "md", "spacing": "none",
             "contents": [
-                {"type": "text", "text": "🌈 明日天氣報報 ☀️", "color": "#FFFFFF",
-                 "weight": "bold", "size": "xxl", "align": "center"},
+                {"type": "text", "text": f"🌈 明日天氣報報 {icons}", "color": "#FFFFFF",
+                 "weight": "bold", "size": "xxl", "align": "center", "wrap": True},
                 {"type": "text", "text": date_text, "color": "#FFF1E6", "size": "lg", "align": "center"},
             ],
         },
@@ -220,14 +244,15 @@ def build_message(forecast):
                           "color": "#B8A89E", "align": "center"}],
         },
     }
-    alt_text = f"🌈 天氣日報 {date_text}｜" + "｜".join(alt_parts)
+    alt_text = f"🌈 天氣日報 {icons} {date_text}｜" + "｜".join(alt_parts)
     return {"type": "flex", "altText": alt_text[:400], "contents": bubble}
 
 
-def broadcast_line(token, message):
+def broadcast_line(token, message, dry=False):
+    """dry=True 時只請 LINE 檢查卡片格式，不送出、不佔額度。"""
     body = json.dumps({"messages": [message]}).encode("utf-8")
     req = urllib.request.Request(
-        LINE_BROADCAST_URL,
+        LINE_VALIDATE_URL if dry else LINE_BROADCAST_URL,
         data=body,
         method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
@@ -240,11 +265,19 @@ def main():
     token = os.environ["LINE_CHANNEL_ACCESS_TOKEN"]
 
     # 每天都發送（含國定假日、休假日）
-    wait_until_send_time()
+    dry = os.getenv("DRY_RUN") == "1"
+    if dry:  # 測試：印出各種天氣組合的標題圖案，確認判斷正確
+        samples = [("晴", "晴"), ("陰短暫雨", "陰短暫雨"), ("晴", "多雲短暫雨"), ("陰短暫雨", "晴"),
+                   ("多雲", "晴"), ("多雲午後短暫雷陣雨", "晴"), ("多雲", "多雲"), ("晴時多雲", "晴時多雲")]
+        for day_wx, night_wx in samples:
+            ps = [{"wx": day_wx, "night": False}, {"wx": night_wx, "night": True}]
+            print(f"白天「{day_wx}」晚上「{night_wx}」→ {title_icons(ps)}")
+    else:
+        wait_until_send_time()
     message = build_message(fetch_forecast(api_key))
     print(message["altText"])
-    broadcast_line(token, message)
-    print("已發送給所有 LINE 好友")
+    broadcast_line(token, message, dry)
+    print("（只檢查：LINE 卡片格式通過，沒有送出）" if dry else "已發送給所有 LINE 好友")
 
 
 if __name__ == "__main__":

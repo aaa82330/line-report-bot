@@ -7,6 +7,11 @@ on:
     # 提早觸發是因為 GitHub 排程常延遲，程式會自己等到台灣時間 20:00 才發送
     - cron: "0 11 * * *"
   workflow_dispatch: # 可在 Actions 頁面手動執行（立即發送，用來測試）
+    inputs:
+      dry_run:
+        description: "只檢查卡片格式、不送出"
+        type: boolean
+        default: false
 
 jobs:
   send:
@@ -20,3 +25,4 @@ jobs:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           SKIP_WAIT: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
