@@ -383,8 +383,9 @@ def main():
     snap = snapshot(tdx, trip, day, with_alerts=True)
     if snap["tt"] is None:
         log("今日時刻表查不到這班車（或沒停靠上下車站），以停駛通報")
-    elif not test and datetime.datetime.now(TZ) > snap["tt"]["arr_to"] + datetime.timedelta(minutes=30):
-        log("GitHub 延遲太久，列車早已到站，不再推送")
+    elif not test and (left_boarding(snap, trip) or datetime.datetime.now(TZ) > snap["tt"]["dep"]
+                       + datetime.timedelta(minutes=(snap["live"] or {}).get("delay", 0) + 20)):
+        log("GitHub 延遲太久，列車已從上車站開出，不再推送")
         return
     fake = os.getenv("FAKE_DELAY", "")
     if test and fake.isdigit() and snap["tt"]:
