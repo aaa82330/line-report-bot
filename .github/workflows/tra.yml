@@ -1,0 +1,35 @@
+name: 臺鐵誤點報報
+
+on:
+  schedule:
+    # cron 用 UTC。提早 1 小時觸發，因為 GitHub 排程常延遲；程式會自己等到推送時間。
+    # 每天都觸發，由程式依人事行政總處辦公日曆判斷是否上班日（週末、國定假日不推，補班日要推）
+    - cron: "40 21 * * *" # 台灣時間 05:40 → 06:40 推去程 4152
+    - cron: "0 8 * * *"   # 台灣時間 16:00 → 17:00 推回程 4191
+  workflow_dispatch: # 手動測試：立即推一張，不看是否上班日、不盯車
+    inputs:
+      trip:
+        description: "am＝去程 4152，pm＝回程 4191"
+        type: choice
+        options: [am, pm]
+        default: am
+      dry_run:
+        description: "只印出內容、不推 LINE"
+        type: boolean
+        default: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: 臺鐵誤點報報
+        run: python3 tra_report.py
+        env:
+          TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
+          TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          TRIP: ${{ inputs.trip }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
