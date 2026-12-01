@@ -59,10 +59,12 @@ C_TEXT = "#4A3B35"
 C_SUB = "#9C8579"
 STATUS_STYLE = {  # 狀態：(底色, 字色)
     "ok": ("#E3F6EA", "#2E9E5B"),
+    "minor": ("#FFF8D6", "#B8860B"),  # 誤點 1～4 分：黃色
     "late": ("#FFF0DC", "#E8841A"),
     "stop": ("#FFE3E3", "#E0443E"),
     "wait": ("#EEF0F4", "#6B7280"),
 }
+RUNNING = ("ok", "minor", "late")  # 列車行駛中的狀態
 
 
 # ---------- 共用 ----------
@@ -223,13 +225,15 @@ def snapshot(tdx, trip, day, with_alerts=False):
 
 
 def status_of(snap):
-    """回傳 (種類, 誤點分鐘)。種類：stop 停駛 / wait 尚未發車 / ok 準點 / late 誤點。"""
+    """回傳 (種類, 誤點分鐘)。種類：stop 停駛 / wait 尚未發車 / ok 準點（0 分）/
+    minor 小誤點（1～4 分，黃色）/ late 誤點（5 分以上，橘色）。"""
     tt, live = snap["tt"], snap["live"]
     if tt is None or tt["suspended"]:
         return "stop", None
     if live is None:
         return "wait", 0
-    return ("late" if live["delay"] >= DELAY_ALERT else "ok"), live["delay"]
+    d = live["delay"]
+    return ("late" if d >= DELAY_ALERT else "minor" if d > 0 else "ok"), d
 
 
 def left_boarding(snap, trip):
@@ -262,8 +266,9 @@ def build_message(trip, snap, day, update=False, prev_delay=None):
     elif kind == "wait":
         big, small = "⚪ 尚未發車", "列車還沒出發，目前沒有誤點通報"
     elif kind == "ok":
-        big = "🟢 準點" if delay == 0 else f"🟢 準點（晚 {delay} 分）"
-        small = "目前沒有明顯誤點"
+        big, small = "🟢 準點", "目前沒有誤點"
+    elif kind == "minor":
+        big, small = f"🟡 誤點 {delay} 分", ""
     else:
         big, small = f"🟠 誤點 {delay} 分", ""
 
@@ -292,12 +297,12 @@ def build_message(trip, snap, day, update=False, prev_delay=None):
     status_box = [text(big, "xxl", fg, True, align="center")]
     if small:
         status_box.append(text(small, "md", fg, align="center"))
-    if tt and kind in ("ok", "late") and delay:
+    if tt and kind in RUNNING and delay:
         eta_from = tt["arr_from"] + datetime.timedelta(minutes=delay)
         eta_to = tt["arr_to"] + datetime.timedelta(minutes=delay)
         status_box.append(text(f"預計 {eta_from:%H:%M} 到{frm}", "lg", fg, True, align="center"))
         status_box.append(text(f"預計 {eta_to:%H:%M} 到{to}", "lg", fg, True, align="center"))
-    if update and prev_delay is not None and kind in ("ok", "late"):
+    if update and prev_delay is not None and kind in RUNNING:
         status_box.append(text(f"（上次通報：誤點 {prev_delay} 分）", "sm", C_SUB, align="center"))
     rows.append({"type": "box", "layout": "vertical", "margin": "lg", "backgroundColor": bg,
                  "cornerRadius": "16px", "paddingAll": "12px", "spacing": "xs",
@@ -323,7 +328,7 @@ def build_message(trip, snap, day, update=False, prev_delay=None):
             text(f"資料來源：交通部 TDX｜{now:%H:%M} 查詢 🐾", "sm", "#B8A89E", align="center")]},
     }
     alt = f"{title} {trip['train']} {frm}→{to}：{big}"
-    if tt and kind in ("ok", "late") and delay:
+    if tt and kind in RUNNING and delay:
         alt += f"，預計 {tt['arr_from'] + datetime.timedelta(minutes=delay):%H:%M} 到{frm}"
     return {"type": "flex", "altText": alt[:400], "contents": bubble}
 
@@ -350,7 +355,7 @@ def need_update(prev_kind, prev_delay, kind, delay):
     """依使用者訂的三個條件，判斷要不要推誤點更新。"""
     if kind == "stop":
         return prev_kind != "stop"
-    if kind not in ("ok", "late"):
+    if kind not in RUNNING:
         return False
     base = prev_delay or 0
     if base < DELAY_ALERT <= delay:
@@ -414,7 +419,7 @@ def main():
         if need_update(prev_kind, prev_delay, kind, delay):
             send(build_message(trip, snap, day, update=True, prev_delay=prev_delay))
             prev_kind, prev_delay = kind, delay
-        elif kind in ("ok", "late") and prev_kind == "wait":
+        elif kind in RUNNING and prev_kind == "wait":
             prev_kind = kind  # 發車了但沒達通報門檻，不推，只更新狀態
         if left_boarding(snap, trip):
             log("列車已從上車站開出（已上車），結束盯車")
