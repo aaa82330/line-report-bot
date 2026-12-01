@@ -45,6 +45,8 @@ TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid
 TDX_API = "https://tdx.transportdata.tw/api/basic"
 LINE_BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"
 CALENDAR_DATASET_URL = "https://data.gov.tw/api/v2/rest/dataset/14718"
+# 政府資料開放平臺會擋 Python 預設的連線身分（403），改用一般瀏覽器身分
+BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 STATION_STATUS = {0: "進站中", 1: "停靠中", 2: "已離站"}
 
@@ -97,7 +99,7 @@ def at_today(hhmm, day):
 def fetch_dgpa_calendar(year):
     """下載人事行政總處該年度辦公日曆表，回傳 {"YYYYMMDD": (是否放假, 備註)}。"""
     roc_year = year - 1911
-    meta = http_json(urllib.request.Request(CALENDAR_DATASET_URL))
+    meta = http_json(urllib.request.Request(CALENDAR_DATASET_URL, headers=BROWSER_UA))
     candidates = [
         d["resourceDownloadUrl"]
         for d in meta["result"]["distribution"]
@@ -108,7 +110,8 @@ def fetch_dgpa_calendar(year):
     ]
     if not candidates:
         raise RuntimeError(f"開放平臺上還沒有 {roc_year} 年的辦公日曆表")
-    with urllib.request.urlopen(candidates[-1], timeout=30) as resp:  # 同年度取最新一份
+    req = urllib.request.Request(candidates[-1], headers=BROWSER_UA)
+    with urllib.request.urlopen(req, timeout=30) as resp:  # 同年度取最新一份
         raw = resp.read()
     try:
         text = raw.decode("utf-8-sig")
