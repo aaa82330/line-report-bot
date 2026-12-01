@@ -199,7 +199,11 @@ def get_live(tdx, trip):
     boards = data.get("TrainLiveBoards", [])
     if not boards:
         return None
-    b = boards[0]
+    # TDX 有時同一車次回傳多筆（同站同時間、誤點分鐘不同），取誤點最多的那筆，寧可報多不要報少
+    if len(boards) > 1:
+        log("同車次有多筆即時資料：" + "、".join(
+            f"{(x.get('StationName') or {}).get('Zh_tw', '')} 誤點{x.get('DelayTime')}分" for x in boards))
+    b = max(boards, key=lambda x: int(x.get("DelayTime") or 0))
     return {
         "delay": int(b.get("DelayTime") or 0),
         "station_id": b.get("StationID"),
