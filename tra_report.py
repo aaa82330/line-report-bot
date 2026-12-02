@@ -1,12 +1,12 @@
 """臺鐵誤點報報：查交通部 TDX 的臺鐵即時誤點，以 LINE 卡片（Flex Message）推給所有好友。
 
 班次（台灣時間，只在人事行政總處辦公日曆的「上班日」推；週末、國定假日不推，補班日要推）：
-  去程 06:45 推 4152（鶯歌→臺北）
-  回程 17:25 推 4191（臺北→鶯歌）
-定時報推出後，每 2 分鐘查一次，直到列車從上車站開出（使用者已上車）。以下情況再推「誤點更新」卡：
-  1. 從未滿 5 分變成誤點 5 分以上
-  2. 誤點分鐘數比上次通報多或少 5 分以上
-  3. 停駛
+  回程 17:30 推 4191（臺北→鶯歌）
+  （去程 4152 已於 2026-12-02 取消自動排程，設定保留，手動測試仍可選 am）
+定時報推出後，每 3 分鐘查一次。以下情況再推「誤點更新」卡（不設每日上限）：
+  1. 誤點分鐘數比「上一則推出的數字」多或少 2 分以上
+  2. 停駛
+何時停止盯車：準點時到表定開車時間就停；誤點時盯到列車從上車站開出（使用者已上車）為止。
 
 需要的環境變數：
   TDX_CLIENT_ID、TDX_CLIENT_SECRET   交通部 TDX 金鑰
@@ -35,10 +35,11 @@ TRIPS = {
     "am": {"label": "去程", "train": "4152", "from": ("1070", "鶯歌"), "to": ("1000", "臺北"),
            "send": (6, 45)},
     "pm": {"label": "回程", "train": "4191", "from": ("1000", "臺北"), "to": ("1070", "鶯歌"),
-           "send": (17, 25)},
+           "send": (17, 30)},
 }
-DELAY_ALERT = 5          # 誤點達此分鐘數才算「誤點」並觸發更新
-POLL_SECONDS = 120       # 盯車間隔
+DELAY_ALERT = 5          # 誤點達此分鐘數，卡片顯示橘色
+CHANGE_ALERT = 2         # 誤點分鐘數與上一則推出的數字相差達此分鐘數，就推更新卡
+POLL_SECONDS = 180       # 盯車間隔（3 分鐘）
 MAX_MONITOR_HOURS = 3    # 盯車最久時間（保險）
 
 TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
@@ -356,15 +357,12 @@ def send(message):
 # ---------- 主流程 ----------
 
 def need_update(prev_kind, prev_delay, kind, delay):
-    """依使用者訂的三個條件，判斷要不要推誤點更新。"""
+    """停駛一定推；行駛中則誤點分鐘數與上一則推出的數字相差 2 分以上才推（2026-12-02 使用者訂）。"""
     if kind == "stop":
         return prev_kind != "stop"
     if kind not in RUNNING:
         return False
-    base = prev_delay or 0
-    if base < DELAY_ALERT <= delay:
-        return True
-    return abs(delay - base) >= DELAY_ALERT
+    return abs(delay - (prev_delay or 0)) >= CHANGE_ALERT
 
 
 def main():
@@ -429,6 +427,9 @@ def main():
             log("列車已從上車站開出（已上車），結束盯車")
             break
         tt = snap["tt"]
+        if tt and kind == "ok" and datetime.datetime.now(TZ) >= tt["dep"]:
+            log("準點且已到表定開車時間，結束盯車")
+            break
         if tt and datetime.datetime.now(TZ) > tt["dep"] + datetime.timedelta(minutes=(delay or 0) + 20):
             log("已超過預計開車時間 20 分，結束盯車")
             break
