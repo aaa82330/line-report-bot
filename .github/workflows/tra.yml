@@ -5,7 +5,9 @@ on:
     # cron 用 UTC。提早約 2 小時觸發並避開整點（整點 GitHub 最塞，常延遲近 1 小時）；程式會自己等到推送時間。
     # 每天都觸發，由程式依人事行政總處辦公日曆判斷是否上班日（週末、國定假日不推，補班日要推）
     # 去程 4152 已於 2026-12-02 取消；要恢復，加回：- cron: "17 20 * * *"（台灣時間 04:17 → 06:45 推）
-    - cron: "23 7 * * *"  # 台灣時間 15:23 → 17:30 推回程 4191
+    # 回程 4191 於 17:30 推。提早約 4 小時觸發；第二個是備援，第一個已成功執行就自動跳過
+    - cron: "23 5 * * *"  # 台灣時間 13:23
+    - cron: "23 6 * * *"  # 台灣時間 14:23（備援）
   workflow_dispatch: # 手動測試：立即推一張，不看是否上班日、不盯車
     inputs:
       trip:
@@ -21,13 +23,36 @@ on:
         description: "模擬誤點分鐘數（測試卡片用，空白＝用真實資料）"
         default: ""
 
+permissions:
+  contents: read
+  actions: read # 讓「今天是否已執行過」能查本倉庫的執行紀錄
+
+# 同一時間只跑一個；備援觸發時若第一個還在等或在盯車，就排隊等它結束
+concurrency:
+  group: tra
+  cancel-in-progress: false
+
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 350 # GitHub 上限 360；最早 13:23 觸發，等到 17:30 約 4 小時，再盯車
     steps:
       - uses: actions/checkout@v4
+      - name: 今天是否已執行過
+        id: dup
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 以「台灣日期＋上午/下午」比對，日後若恢復去程，上午那班不會擋掉下午這班
+          key=$(TZ=Asia/Taipei date +%F)$( [ "$(TZ=Asia/Taipei date +%-H)" -lt 12 ] && echo am || echo pm )
+          n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow tra.yml --event schedule --status success --limit 20 \
+            --json databaseId,createdAt \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select((.createdAt | fromdateiso8601 + 28800 | strftime(\"%Y-%m-%d\") + (if (strftime(\"%H\") | tonumber) < 12 then \"am\" else \"pm\" end)) == \"$key\")] | length")
+          echo "$key 已成功執行 $n 次"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "這一班今天已處理過，跳過"; fi
       - name: 臺鐵誤點報報
+        if: steps.dup.outputs.skip != 'true'
         run: python3 tra_report.py
         env:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}

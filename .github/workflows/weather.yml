@@ -2,10 +2,11 @@ name: 天氣日報
 
 on:
   schedule:
-    # cron 用 UTC。10:23 UTC = 台灣時間 18:23（避開整點，整點 GitHub 最塞）
-    # 每天都發送（含國定假日、休假日）
-    # 提早觸發是因為 GitHub 排程常延遲，程式會自己等到台灣時間 20:00 才發送
-    - cron: "23 10 * * *"
+    # cron 用 UTC。避開整點（整點 GitHub 最塞）。每天都發送（含國定假日、休假日）
+    # GitHub 排程常延遲 1～2 小時以上，所以提早約 4.5 小時觸發，程式會自己等到台灣時間 20:00 才發送
+    # 第二個是備援：若第一個已成功執行，第二個會自動跳過（見下方「今天是否已執行過」）
+    - cron: "23 7 * * *" # 台灣時間 15:23
+    - cron: "23 8 * * *" # 台灣時間 16:23（備援）
   workflow_dispatch: # 可在 Actions 頁面手動執行（立即發送，用來測試）
     inputs:
       dry_run:
@@ -13,13 +14,35 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+  actions: read # 讓「今天是否已執行過」能查本倉庫的執行紀錄
+
+# 同一時間只跑一個；備援觸發時若第一個還在等，就排隊等它結束
+concurrency:
+  group: weather
+  cancel-in-progress: false
+
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
+      - name: 今天是否已執行過
+        id: dup
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(TZ=Asia/Taipei date +%F)
+          n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow weather.yml --event schedule --status success --limit 20 \
+            --json databaseId,createdAt \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select((.createdAt | fromdateiso8601 + 28800 | strftime(\"%Y-%m-%d\")) == \"$today\")] | length")
+          echo "台灣今天 $today 已成功執行 $n 次"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "今天已推過，跳過"; fi
       - name: 發送天氣日報
+        if: steps.dup.outputs.skip != 'true'
         run: python3 weather_report.py
         env:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}

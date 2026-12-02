@@ -62,7 +62,7 @@ def wait_until_send_time():
     now = datetime.datetime.now(TZ)
     target = now.replace(hour=SEND_HOUR, minute=SEND_MINUTE, second=0, microsecond=0)
     delay = (target - now).total_seconds()
-    if 0 < delay <= 3 * 3600:
+    if 0 < delay <= 5 * 3600:  # 最早 15:23 觸發，最多等約 4 小時 37 分
         print(f"等待 {int(delay)} 秒，到 {target:%H:%M} 再發送")
         time.sleep(delay)
 
