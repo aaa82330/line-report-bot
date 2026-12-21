@@ -35,6 +35,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 先等 60 秒：備援常在第一次結束後幾秒就開始，GitHub 還沒記好「成功」會查到 0 次而重推（12/02、12/08、12/16、12/17 發生過）
+          sleep 60
           today=$(TZ=Asia/Taipei date +%F)
           n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow weather.yml --event schedule --status success --limit 20 \
             --json databaseId,createdAt \

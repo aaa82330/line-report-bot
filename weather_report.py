@@ -14,8 +14,10 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 TZ = datetime.timezone(datetime.timedelta(hours=8))  # 台灣時間（氣象署使用的時區）
 CITIES = ["臺北市", "桃園市"]
@@ -26,6 +28,9 @@ LINE_VALIDATE_URL = "https://api.line.me/v2/bot/message/validate/broadcast"  # �
 TITLE_CITY = "桃園市"  # 標題天氣圖案以這個城市為準
 WEEKDAYS = "一二三四五六日"
 UMBRELLA_POP = 50  # 明日白天或明日晚上降雨機率達此值就提醒帶傘
+# LINE 重試編號（X-Line-Retry-Key）：同一天用同一個編號，GitHub 觸發幾次 LINE 都只送一次（2026-12-21 加）
+# 這是固定的命名空間，用來把「天氣-日期」換算成編號；不要改，改了當天會失去防重複效果
+RETRY_NAMESPACE = uuid.UUID("6f1c2b7e-3a54-4d2e-9b1a-8c0e5f7d2a31")
 
 # Q 版卡片配色（粉嫩馬卡龍色系）
 C_BG = "#FFF8EC"         # 卡片底色：奶油黃
@@ -248,16 +253,40 @@ def build_message(forecast):
     return {"type": "flex", "altText": alt_text[:400], "contents": bubble}
 
 
+def retry_key():
+    """排程：同一個台灣日期固定同一個編號（防重複）。手動測試：每次隨機，才不會被當天的排程擋掉。"""
+    if os.getenv("SKIP_WAIT") == "1":
+        return str(uuid.uuid4())
+    today = datetime.datetime.now(TZ).date()
+    return str(uuid.uuid5(RETRY_NAMESPACE, f"weather-{today:%Y-%m-%d}"))
+
+
 def broadcast_line(token, message, dry=False):
-    """dry=True 時只請 LINE 檢查卡片格式，不送出、不佔額度。"""
+    """dry=True 時只請 LINE 檢查卡片格式，不送出、不佔額度。
+    回傳 True＝已送出；False＝LINE 回覆今天這則已送過（409），沒有再送。"""
     body = json.dumps({"messages": [message]}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    if not dry:  # LINE 的格式檢查不支援重試編號，只在真的送出時加
+        headers["X-Line-Retry-Key"] = retry_key()
     req = urllib.request.Request(
-        LINE_VALIDATE_URL if dry else LINE_BROADCAST_URL,
-        data=body,
-        method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
-    )
-    http_json(req, retries=2)
+        LINE_VALIDATE_URL if dry else LINE_BROADCAST_URL, data=body, method="POST", headers=headers)
+    for attempt in (1, 2):  # 失敗重試 1 次；重試帶同一個編號，LINE 已收過就不會重送
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                print("LINE 回覆：今天的天氣報報已經送過（重試編號相同），不再重送")
+                return False
+            print(f"第 {attempt} 次請求失敗：{e} {e.read().decode('utf-8', 'replace')}", file=sys.stderr)
+            if attempt == 2:
+                raise
+        except Exception as e:  # noqa: BLE001
+            print(f"第 {attempt} 次請求失敗：{e}", file=sys.stderr)
+            if attempt == 2:
+                raise
+        time.sleep(10)
 
 
 def main():
@@ -276,8 +305,11 @@ def main():
         wait_until_send_time()
     message = build_message(fetch_forecast(api_key))
     print(message["altText"])
-    broadcast_line(token, message, dry)
-    print("（只檢查：LINE 卡片格式通過，沒有送出）" if dry else "已發送給所有 LINE 好友")
+    sent = broadcast_line(token, message, dry)
+    if dry:
+        print("（只檢查：LINE 卡片格式通過，沒有送出）")
+    elif sent:
+        print("已發送給所有 LINE 好友")
 
 
 if __name__ == "__main__":
