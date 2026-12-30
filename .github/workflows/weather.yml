@@ -1,4 +1,6 @@
 name: 天氣日報
+# 執行紀錄的標題。「正式 日期」是外部鬧鐘的正式推送，下方「今天是否已執行過」靠這個標題辨認，不要改
+run-name: ${{ github.event_name == 'schedule' && '天氣日報（GitHub 排程）' || (inputs.plan_date != '' && !inputs.dry_run) && format('正式 {0}', inputs.plan_date) || '天氣日報（手動測試）' }}
 
 on:
   schedule:
@@ -9,6 +11,9 @@ on:
     - cron: "23 8 * * *" # 台灣時間 16:23（備援）
   workflow_dispatch: # 可在 Actions 頁面手動執行（立即發送，用來測試）
     inputs:
+      plan_date:
+        description: "外部鬧鐘專用：推送日期（例 2026-12-31）。有填＝正式推送，會等到推送時間、遵守時間窗；手動測試請留空"
+        default: ""
       dry_run:
         description: "只檢查卡片格式、不送出"
         type: boolean
@@ -20,32 +25,45 @@ permissions:
 
 # 同一時間只跑一個；備援觸發時若第一個還在等，就排隊等它結束
 concurrency:
-  group: weather
+  group: ${{ (github.event_name == 'schedule' || (inputs.plan_date != '' && !inputs.dry_run)) && 'weather' || 'weather-test' }} # 手動測試另外排隊，不影響正式推送
   cancel-in-progress: false
 
 jobs:
   send:
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    env:
+      # 正式推送＝GitHub 排程，或外部鬧鐘（有給 plan_date 且沒勾 dry_run）；其餘都是手動測試
+      FORMAL: ${{ github.event_name == 'schedule' || (inputs.plan_date != '' && !inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
       - name: 今天是否已執行過
         id: dup
-        if: github.event_name == 'schedule'
+        if: env.FORMAL == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLAN_INPUT: ${{ inputs.plan_date }}
         run: |
           # 先等 60 秒：備援常在第一次結束後幾秒就開始，GitHub 還沒記好「成功」會查到 0 次而重推（12/02、12/08、12/16、12/17 發生過）
           sleep 60
           # 這次排程「原本屬於哪一天」：GitHub 建立時間往回減 7 小時 23 分（最早那個 cron 的 UTC 時間）再取日期。
           # 不看實際啟動日期，所以拖過半夜（延遲 23 小時內）也不會算成隔天。改 cron 時間時這裡要一起改
           offset=$((7*3600 + 23*60))
-          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-          plan=$(date -u -d "@$(( $(date -u -d "$created" +%s) - offset ))" +%F)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+            plan=$(date -u -d "@$(( $(date -u -d "$created" +%s) - offset ))" +%F)
+          else
+            # 外部鬧鐘：直接用它給的日期。格式不對或是未來日期就停止
+            plan=$PLAN_INPUT
+            if ! [[ "$plan" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || [[ "$plan" > "$(date -u -d '+8 hours' +%F)" ]]; then
+              echo "::error::推送日期不正確，不送"; exit 1
+            fi
+          fi
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
-          n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow weather.yml --event schedule --status success --limit 20 \
-            --json databaseId,createdAt \
-            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID) | select((.createdAt | fromdateiso8601 - $offset | strftime(\"%Y-%m-%d\")) == \"$plan\")] | length")
+          # 該日已成功的正式推送：GitHub 排程用建立時間換算日期，外部鬧鐘看標題「正式 日期」；手動測試不算
+          n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow weather.yml --status success --limit 40 \
+            --json databaseId,createdAt,event,displayTitle \
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID) | select((.event == \"schedule\" and (.createdAt | fromdateiso8601 - $offset | strftime(\"%Y-%m-%d\")) == \"$plan\") or (.event == \"workflow_dispatch\" and .displayTitle == \"正式 $plan\"))] | length")
           echo "這次排程屬於 $plan，該日已成功執行 $n 次"
           if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "$plan 這一班已處理過，跳過"; fi
       - name: 發送天氣日報
@@ -55,5 +73,5 @@ jobs:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           PLAN_DATE: ${{ steps.dup.outputs.plan }}
-          SKIP_WAIT: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          SKIP_WAIT: ${{ env.FORMAL == 'true' && '0' || '1' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
