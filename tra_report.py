@@ -1,8 +1,8 @@
 """臺鐵誤點報報：查交通部 TDX 的臺鐵即時誤點，以 LINE 卡片（Flex Message）推給所有好友。
 
 班次（台灣時間，只在人事行政總處辦公日曆的「上班日」推；週末、國定假日不推，補班日要推）：
-  回程 17:00 推一張合併卡：277 自強（臺北→樹林）＋ 4191（臺北→鶯歌）（2026-12-21 起合併；2026-12-30 由 17:30 改 17:00）
-  啟動時已超過 17:00 就放棄不送（2026-12-30 使用者訂，凌晨絕不推）
+  回程 17:30 推一張合併卡：277 自強（臺北→樹林）＋ 4191（臺北→鶯歌）（2026-12-21 起合併）
+  啟動時已超過 17:30 就放棄不送（2026-12-30 使用者訂，凌晨絕不推）
   （去程 4152 已於 2026-12-02 取消自動排程，設定保留，手動測試仍可選 am）
 定時報推出後，每 3 分鐘查一次各班。任一班符合以下情況，就再推一張「誤點更新」合併卡：
   1. 誤點分鐘數與該班「上一則推出的數字」相差達門檻（2026-12-21 使用者訂，依目前誤點分段）：
@@ -42,7 +42,7 @@ TRIPS = {
     "am": {"label": "去程", "send": (6, 45), "trains": [
         {"train": "4152", "from": ("1070", "鶯歌"), "to": ("1000", "臺北")},
     ]},
-    "pm": {"label": "回程", "send": (17, 0), "trains": [
+    "pm": {"label": "回程", "send": (17, 30), "trains": [
         # 2026-12-21 新增：277 自強 臺北 17:35 到／17:38 開 → 樹林 17:54（使用者在樹林轉車）
         {"train": "277", "from": ("1000", "臺北"), "to": ("1040", "樹林")},
         {"train": "4191", "from": ("1000", "臺北"), "to": ("1070", "鶯歌")},
@@ -55,7 +55,7 @@ CHANGE_ALERT_MAX = 10    # 誤點 30 分以上的門檻
 MAX_UPDATES = 4          # 每班每天最多因誤點推幾張更新卡（停駛不受限）
 POLL_SECONDS = 180       # 盯車間隔（3 分鐘）
 MAX_MONITOR_HOURS = 3    # 盯車最久時間（保險）
-SEND_GRACE_MINUTES = 10  # 17:00 開始查資料、重試最多花這麼久；超過就放棄不送定時報
+SEND_GRACE_MINUTES = 10  # 17:30 開始查資料、重試最多花這麼久；超過就放棄不送定時報
 
 TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
 TDX_API = "https://tdx.transportdata.tw/api/basic"
@@ -483,7 +483,7 @@ def main():
         send(build_message(trip, snaps, day, alerts))
         send(build_message(trip, snaps, day, update=True, prevs={first["train"]: 0}))
         return
-    if not test:  # 送出前最後一道檢查：只有當天 17:00～17:10 可以送定時報
+    if not test:  # 送出前最後一道檢查：只有當天 17:30～17:40 可以送定時報
         now = datetime.datetime.now(TZ)
         if not target <= now <= target + datetime.timedelta(minutes=SEND_GRACE_MINUTES):
             give_up(f"現在 {now:%m/%d %H:%M}，不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_MINUTES} 分鐘內")
