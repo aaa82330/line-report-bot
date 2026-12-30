@@ -23,7 +23,7 @@ import uuid
 TZ = datetime.timezone(datetime.timedelta(hours=8))  # 台灣時間（氣象署使用的時區）
 CITIES = ["臺北市", "桃園市"]
 SEND_HOUR, SEND_MINUTE = 20, 0
-SEND_GRACE_MINUTES = 10  # 20:00 開始抓資料、重試最多花這麼久；超過就放棄不送
+SEND_GRACE_SECONDS = 60  # 20:00 起最多花 1 分鐘抓資料、重試；超過就放棄不送、不補送（2026-12-30 使用者訂）
 CWA_URL = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001"
 LINE_BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"  # 傳給所有好友
 LINE_VALIDATE_URL = "https://api.line.me/v2/bot/message/validate/broadcast"  # 只檢查格式，不送出
@@ -92,14 +92,14 @@ def wait_until_send_time():
 
 
 def in_send_window():
-    """送出前最後一道檢查：只有當天 20:00～20:10 可以送（手動測試不受限）。"""
+    """送出前最後一道檢查：只有當天 20:00 起 1 分鐘內可以送（手動測試不受限）。"""
     if os.getenv("SKIP_WAIT") == "1":
         return True
     now = datetime.datetime.now(TZ)
     target = send_target()
-    if target <= now <= target + datetime.timedelta(minutes=SEND_GRACE_MINUTES):
+    if target <= now <= target + datetime.timedelta(seconds=SEND_GRACE_SECONDS):
         return True
-    give_up(f"現在 {now:%m/%d %H:%M}，不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_MINUTES} 分鐘內")
+    give_up(f"現在 {now:%m/%d %H:%M:%S}，已不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_SECONDS} 秒內，不補送；原因請看上面的請求失敗紀錄")
     return False
 
 
@@ -301,6 +301,8 @@ def broadcast_line(token, message, dry=False):
     req = urllib.request.Request(
         LINE_VALIDATE_URL if dry else LINE_BROADCAST_URL, data=body, method="POST", headers=headers)
     for attempt in (1, 2):  # 失敗重試 1 次；重試帶同一個編號，LINE 已收過就不會重送
+        if attempt == 2 and not dry and not in_send_window():
+            return False  # 重試時已超過 1 分鐘，不補送
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 resp.read()

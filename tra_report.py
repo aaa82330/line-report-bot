@@ -55,7 +55,7 @@ CHANGE_ALERT_MAX = 10    # 誤點 30 分以上的門檻
 MAX_UPDATES = 4          # 每班每天最多因誤點推幾張更新卡（停駛不受限）
 POLL_SECONDS = 180       # 盯車間隔（3 分鐘）
 MAX_MONITOR_HOURS = 3    # 盯車最久時間（保險）
-SEND_GRACE_MINUTES = 10  # 17:30 開始查資料、重試最多花這麼久；超過就放棄不送定時報
+SEND_GRACE_SECONDS = 60  # 17:30 起最多花 1 分鐘查資料、重試；超過就放棄不送定時報、不補送（2026-12-30 使用者訂）
 
 TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
 TDX_API = "https://tdx.transportdata.tw/api/basic"
@@ -483,10 +483,10 @@ def main():
         send(build_message(trip, snaps, day, alerts))
         send(build_message(trip, snaps, day, update=True, prevs={first["train"]: 0}))
         return
-    if not test:  # 送出前最後一道檢查：只有當天 17:30～17:40 可以送定時報
+    if not test:  # 送出前最後一道檢查：只有當天 17:30 起 1 分鐘內可以送定時報
         now = datetime.datetime.now(TZ)
-        if not target <= now <= target + datetime.timedelta(minutes=SEND_GRACE_MINUTES):
-            give_up(f"現在 {now:%m/%d %H:%M}，不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_MINUTES} 分鐘內")
+        if not target <= now <= target + datetime.timedelta(seconds=SEND_GRACE_SECONDS):
+            give_up(f"現在 {now:%m/%d %H:%M:%S}，已不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_SECONDS} 秒內，不補送；原因請看上面的請求失敗紀錄")
             return
     send(build_message(trip, snaps, day, alerts))
     if test:
