@@ -4,8 +4,8 @@ on:
   schedule:
     # cron 用 UTC。提早約 2 小時觸發並避開整點（整點 GitHub 最塞，常延遲近 1 小時）；程式會自己等到推送時間。
     # 每天都觸發，由程式依人事行政總處辦公日曆判斷是否上班日（週末、國定假日不推，補班日要推）
-    # 去程 4152 已於 2026-12-02 取消；要恢復，加回：- cron: "17 20 * * *"（台灣時間 04:17 → 06:45 推）
-    # 回程 17:30 推一張合併卡（277 臺北→樹林＋4191 臺北→鶯歌，2026-12-21 起）。提早約 4 小時觸發；第二個是備援，第一個已成功執行就自動跳過
+    # 去程 4152 已於 2026-12-02 取消；程式的排程一律只跑回程，4152 只有手動測試能選
+    # 回程 17:00 推（啟動時已超過 17:00 就放棄不送）一張合併卡（277 臺北→樹林＋4191 臺北→鶯歌，2026-12-21 起）。提早約 4 小時觸發；第二個是備援，第一個已成功執行就自動跳過
     - cron: "23 5 * * *"  # 台灣時間 13:23
     - cron: "23 6 * * *"  # 台灣時間 14:23（備援）
   workflow_dispatch: # 手動測試：立即推一張，不看是否上班日、不盯車
@@ -35,7 +35,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 350 # GitHub 上限 360；最早 13:23 觸發，等到 17:30 約 4 小時，再盯車
+    timeout-minutes: 350 # GitHub 上限 360；最早 13:23 觸發，等到 17:00 約 3 小時 40 分，再盯車
     steps:
       - uses: actions/checkout@v4
       - name: 今天是否已執行過
@@ -44,13 +44,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 以「台灣日期＋上午/下午」比對，日後若恢復去程，上午那班不會擋掉下午這班
-          key=$(TZ=Asia/Taipei date +%F)$( [ "$(TZ=Asia/Taipei date +%-H)" -lt 12 ] && echo am || echo pm )
+          # 這次排程「原本屬於哪一天」：GitHub 建立時間往回減 5 小時 23 分（最早那個 cron 的 UTC 時間）再取日期。
+          # 不看實際啟動日期，所以拖過半夜（延遲 23 小時內）也不會算成隔天。改 cron 時間時這裡要一起改
+          offset=$((5*3600 + 23*60))
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          plan=$(date -u -d "@$(( $(date -u -d "$created" +%s) - offset ))" +%F)
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
           n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow tra.yml --event schedule --status success --limit 20 \
             --json databaseId,createdAt \
-            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select((.createdAt | fromdateiso8601 + 28800 | strftime(\"%Y-%m-%d\") + (if (strftime(\"%H\") | tonumber) < 12 then \"am\" else \"pm\" end)) == \"$key\")] | length")
-          echo "$key 已成功執行 $n 次"
-          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "這一班今天已處理過，跳過"; fi
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID) | select((.createdAt | fromdateiso8601 - $offset | strftime(\"%Y-%m-%d\")) == \"$plan\")] | length")
+          echo "這次排程屬於 $plan，該日已成功執行 $n 次"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "$plan 這一班已處理過，跳過"; fi
       - name: 臺鐵誤點報報
         if: steps.dup.outputs.skip != 'true'
         run: python3 tra_report.py
@@ -58,6 +62,7 @@ jobs:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          PLAN_DATE: ${{ steps.dup.outputs.plan }}
           TRIP: ${{ inputs.trip }}
           TEST: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}

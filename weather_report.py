@@ -1,11 +1,12 @@
 """天氣日報：抓中央氣象署 36 小時天氣預報，以 LINE 卡片（Flex Message）推播。
 Q 版版面：臺北市、桃園市左右並排，只列明日白天／明日晚上兩個時段（時間依氣象署資料），附可愛小叮嚀。
-每天台灣時間 20:00 發送，含國定假日與休假日。
+每天台灣時間 20:00 發送，含國定假日與休假日。啟動時已超過 20:00 就放棄不送（2026-12-30 使用者訂，凌晨絕不推）。
 
 需要的環境變數：
   CWA_API_KEY                中央氣象署開放資料授權碼
   LINE_CHANNEL_ACCESS_TOKEN  LINE Messaging API 的 Channel access token
   （會傳給所有加這個 LINE 機器人為好友的人）
+  PLAN_DATE=2026-12-30       這次排程原本屬於哪一天（台灣日期，由 weather.yml 算好傳入）；排程沒有這個值就不送
   SKIP_WAIT=1                （選用）不等到 20:00，立即發送，手動測試用
 """
 
@@ -22,6 +23,7 @@ import uuid
 TZ = datetime.timezone(datetime.timedelta(hours=8))  # 台灣時間（氣象署使用的時區）
 CITIES = ["臺北市", "桃園市"]
 SEND_HOUR, SEND_MINUTE = 20, 0
+SEND_GRACE_MINUTES = 10  # 20:00 開始抓資料、重試最多花這麼久；超過就放棄不送
 CWA_URL = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001"
 LINE_BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"  # 傳給所有好友
 LINE_VALIDATE_URL = "https://api.line.me/v2/bot/message/validate/broadcast"  # 只檢查格式，不送出
@@ -60,16 +62,45 @@ def http_json(req, retries=3):
             time.sleep(10 * attempt)
 
 
+def give_up(reason):
+    """放棄不送，把原因寫進執行紀錄（::warning:: 會顯示在 GitHub 執行頁面最上面）。"""
+    print(f"::warning::放棄不送：{reason}")
+
+
+def send_target():
+    """這次排程該送出的時間：原本屬於的那一天 20:00。不看實際啟動時間是哪一天。"""
+    plan = datetime.date.fromisoformat(os.environ["PLAN_DATE"])
+    return datetime.datetime(plan.year, plan.month, plan.day, SEND_HOUR, SEND_MINUTE, tzinfo=TZ)
+
+
 def wait_until_send_time():
-    """GitHub Actions 排程常會延遲，所以提早觸發，再在這裡等到 20:00 才發。"""
+    """提早觸發，在這裡等到 20:00。回傳 False＝啟動時已超過 20:00，放棄不送。"""
     if os.getenv("SKIP_WAIT") == "1":
-        return
+        return True
+    if not os.getenv("PLAN_DATE"):
+        give_up("不知道這次排程屬於哪一天（缺 PLAN_DATE）")
+        return False
     now = datetime.datetime.now(TZ)
-    target = now.replace(hour=SEND_HOUR, minute=SEND_MINUTE, second=0, microsecond=0)
+    target = send_target()
     delay = (target - now).total_seconds()
-    if 0 < delay <= 5 * 3600:  # 最早 15:23 觸發，最多等約 4 小時 37 分
-        print(f"等待 {int(delay)} 秒，到 {target:%H:%M} 再發送")
-        time.sleep(delay)
+    if delay < 0:
+        give_up(f"這是 {target:%m/%d %H:%M} 的排程，GitHub 延遲到 {now:%m/%d %H:%M} 才啟動，已超過推送時間")
+        return False
+    print(f"等待 {int(delay)} 秒，到 {target:%m/%d %H:%M} 再發送")
+    time.sleep(delay)
+    return True
+
+
+def in_send_window():
+    """送出前最後一道檢查：只有當天 20:00～20:10 可以送（手動測試不受限）。"""
+    if os.getenv("SKIP_WAIT") == "1":
+        return True
+    now = datetime.datetime.now(TZ)
+    target = send_target()
+    if target <= now <= target + datetime.timedelta(minutes=SEND_GRACE_MINUTES):
+        return True
+    give_up(f"現在 {now:%m/%d %H:%M}，不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_MINUTES} 分鐘內")
+    return False
 
 
 # ---------- 天氣資料 ----------
@@ -254,11 +285,10 @@ def build_message(forecast):
 
 
 def retry_key():
-    """排程：同一個台灣日期固定同一個編號（防重複）。手動測試：每次隨機，才不會被當天的排程擋掉。"""
+    """排程：同一個排程日期固定同一個編號（防重複）。手動測試：每次隨機，才不會被當天的排程擋掉。"""
     if os.getenv("SKIP_WAIT") == "1":
         return str(uuid.uuid4())
-    today = datetime.datetime.now(TZ).date()
-    return str(uuid.uuid5(RETRY_NAMESPACE, f"weather-{today:%Y-%m-%d}"))
+    return str(uuid.uuid5(RETRY_NAMESPACE, f"weather-{os.environ['PLAN_DATE']}"))
 
 
 def broadcast_line(token, message, dry=False):
@@ -301,10 +331,12 @@ def main():
         for day_wx, night_wx in samples:
             ps = [{"wx": day_wx, "night": False}, {"wx": night_wx, "night": True}]
             print(f"白天「{day_wx}」晚上「{night_wx}」→ {title_icons(ps)}")
-    else:
-        wait_until_send_time()
+    elif not wait_until_send_time():
+        return
     message = build_message(fetch_forecast(api_key))
     print(message["altText"])
+    if not dry and not in_send_window():
+        return
     sent = broadcast_line(token, message, dry)
     if dry:
         print("（只檢查：LINE 卡片格式通過，沒有送出）")

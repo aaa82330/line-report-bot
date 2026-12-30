@@ -1,7 +1,8 @@
 """臺鐵誤點報報：查交通部 TDX 的臺鐵即時誤點，以 LINE 卡片（Flex Message）推給所有好友。
 
 班次（台灣時間，只在人事行政總處辦公日曆的「上班日」推；週末、國定假日不推，補班日要推）：
-  回程 17:30 推一張合併卡：277 自強（臺北→樹林）＋ 4191（臺北→鶯歌）（2026-12-21 起合併）
+  回程 17:00 推一張合併卡：277 自強（臺北→樹林）＋ 4191（臺北→鶯歌）（2026-12-21 起合併；2026-12-30 由 17:30 改 17:00）
+  啟動時已超過 17:00 就放棄不送（2026-12-30 使用者訂，凌晨絕不推）
   （去程 4152 已於 2026-12-02 取消自動排程，設定保留，手動測試仍可選 am）
 定時報推出後，每 3 分鐘查一次各班。任一班符合以下情況，就再推一張「誤點更新」合併卡：
   1. 誤點分鐘數與該班「上一則推出的數字」相差達門檻（2026-12-21 使用者訂，依目前誤點分段）：
@@ -14,8 +15,9 @@
 需要的環境變數：
   TDX_CLIENT_ID、TDX_CLIENT_SECRET   交通部 TDX 金鑰
   LINE_CHANNEL_ACCESS_TOKEN           LINE 機器人金鑰（傳給所有好友）
+  PLAN_DATE=2026-12-30                這次排程原本屬於哪一天（台灣日期，由 tra.yml 算好傳入）；排程沒有這個值就不送
 選用（手動測試用）：
-  TRIP=am / pm      指定去程或回程（預設依現在時間：中午前去程、中午後回程）
+  TRIP=am / pm      指定去程或回程，只有手動測試有效；排程一律回程（pm）
   TEST=1            測試：不等時間、不看是否上班日、只推一張不盯車
   DRY_RUN=1         只印出內容，不推 LINE
   FAKE_DELAY=8      測試：第一班模擬誤點 8 分，推一張定時卡＋一張誤點更新卡
@@ -40,7 +42,7 @@ TRIPS = {
     "am": {"label": "去程", "send": (6, 45), "trains": [
         {"train": "4152", "from": ("1070", "鶯歌"), "to": ("1000", "臺北")},
     ]},
-    "pm": {"label": "回程", "send": (17, 30), "trains": [
+    "pm": {"label": "回程", "send": (17, 0), "trains": [
         # 2026-12-21 新增：277 自強 臺北 17:35 到／17:38 開 → 樹林 17:54（使用者在樹林轉車）
         {"train": "277", "from": ("1000", "臺北"), "to": ("1040", "樹林")},
         {"train": "4191", "from": ("1000", "臺北"), "to": ("1070", "鶯歌")},
@@ -53,6 +55,7 @@ CHANGE_ALERT_MAX = 10    # 誤點 30 分以上的門檻
 MAX_UPDATES = 4          # 每班每天最多因誤點推幾張更新卡（停駛不受限）
 POLL_SECONDS = 180       # 盯車間隔（3 分鐘）
 MAX_MONITOR_HOURS = 3    # 盯車最久時間（保險）
+SEND_GRACE_MINUTES = 10  # 17:00 開始查資料、重試最多花這麼久；超過就放棄不送定時報
 
 TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
 TDX_API = "https://tdx.transportdata.tw/api/basic"
@@ -417,14 +420,32 @@ def need_update(prev_kind, prev_delay, kind, delay):
     return abs(delay - (prev_delay or 0)) >= change_alert(delay)
 
 
+def give_up(reason):
+    """放棄不送，把原因寫進執行紀錄（::warning:: 會顯示在 GitHub 執行頁面最上面）。"""
+    print(f"::warning::放棄不送：{reason}", flush=True)
+
+
 def main():
     now = datetime.datetime.now(TZ)
-    day = now.date()
-    trip_key = os.getenv("TRIP") or ("am" if now.hour < 12 else "pm")
-    trip = TRIPS[trip_key]
-    trains = trip["trains"]
     test = os.getenv("TEST") == "1"
+    # 排程一律回程；去程 4152 只有手動測試才能選，不再依現在時間猜（12/29 曾因此誤推 4152）
+    trip = TRIPS[(os.getenv("TRIP") or "pm") if test else "pm"]
+    trains = trip["trains"]
+    if test:
+        day = now.date()
+    elif os.getenv("PLAN_DATE"):
+        day = datetime.date.fromisoformat(os.environ["PLAN_DATE"])  # 排程原本屬於的那一天，不看實際啟動時間
+    else:
+        give_up("不知道這次排程屬於哪一天（缺 PLAN_DATE）")
+        return
     log(f"{trip['label']} {'、'.join(tr['train'] for tr in trains)}（{'測試' if test else '正式'}）")
+
+    if not test:
+        h, m = trip["send"]
+        target = datetime.datetime(day.year, day.month, day.day, h, m, tzinfo=TZ)
+        if now > target:
+            give_up(f"這是 {target:%m/%d %H:%M} 的排程，GitHub 延遲到 {now:%m/%d %H:%M} 才啟動，已超過推送時間")
+            return
 
     workday = is_workday(day)
     if not test and not workday:
@@ -432,9 +453,7 @@ def main():
         return
 
     if not test:
-        h, m = trip["send"]
-        target = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        wait = (target - now).total_seconds()
+        wait = (target - datetime.datetime.now(TZ)).total_seconds()
         if wait > 0:
             log(f"等待 {int(wait)} 秒，到 {target:%H:%M} 再發送")
             time.sleep(wait)
@@ -450,7 +469,7 @@ def main():
                 done[tr["train"]] = True
                 log(f"{tr['train']} 已從上車站開出，不再盯這班")
         if all(done.values()):
-            log("GitHub 延遲太久，列車都已從上車站開出，不再推送")
+            log("列車都已從上車站開出，不再推送")
             return
 
     fake = os.getenv("FAKE_DELAY", "")
@@ -464,6 +483,11 @@ def main():
         send(build_message(trip, snaps, day, alerts))
         send(build_message(trip, snaps, day, update=True, prevs={first["train"]: 0}))
         return
+    if not test:  # 送出前最後一道檢查：只有當天 17:00～17:10 可以送定時報
+        now = datetime.datetime.now(TZ)
+        if not target <= now <= target + datetime.timedelta(minutes=SEND_GRACE_MINUTES):
+            give_up(f"現在 {now:%m/%d %H:%M}，不在 {target:%m/%d %H:%M} 起 {SEND_GRACE_MINUTES} 分鐘內")
+            return
     send(build_message(trip, snaps, day, alerts))
     if test:
         return
@@ -474,7 +498,7 @@ def main():
     for t, (k, _) in prev.items():
         if k == "stop":
             done[t] = True
-    deadline = datetime.datetime.now(TZ) + datetime.timedelta(hours=MAX_MONITOR_HOURS)
+    deadline = target + datetime.timedelta(hours=MAX_MONITOR_HOURS)
     while not all(done.values()) and datetime.datetime.now(TZ) < deadline:
         time.sleep(POLL_SECONDS)
         changed = {}  # 這次要推更新的班：{車次: 上次通報誤點}
@@ -513,6 +537,9 @@ def main():
                 done[t] = True
                 log(f"{t} 已超過預計開車時間 20 分，結束盯這班")
         if changed:
+            if datetime.datetime.now(TZ) > deadline:
+                give_up("已超過盯車最久時間，誤點更新不送")
+                break
             send(build_message(trip, snaps, day, update=True, prevs=changed, last=last))
     log("各班都已結束盯車" if all(done.values()) else "已達盯車最久時間，結束")
 

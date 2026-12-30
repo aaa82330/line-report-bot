@@ -3,7 +3,7 @@ name: 天氣日報
 on:
   schedule:
     # cron 用 UTC。避開整點（整點 GitHub 最塞）。每天都發送（含國定假日、休假日）
-    # GitHub 排程常延遲 1～2 小時以上，所以提早約 4.5 小時觸發，程式會自己等到台灣時間 20:00 才發送
+    # GitHub 排程常延遲 1～2 小時以上，所以提早約 4.5 小時觸發，程式會自己等到台灣時間 20:00 才發送；啟動時已超過 20:00 就放棄不送
     # 第二個是備援：若第一個已成功執行，第二個會自動跳過（見下方「今天是否已執行過」）
     - cron: "23 7 * * *" # 台灣時間 15:23
     - cron: "23 8 * * *" # 台灣時間 16:23（備援）
@@ -37,17 +37,23 @@ jobs:
         run: |
           # 先等 60 秒：備援常在第一次結束後幾秒就開始，GitHub 還沒記好「成功」會查到 0 次而重推（12/02、12/08、12/16、12/17 發生過）
           sleep 60
-          today=$(TZ=Asia/Taipei date +%F)
+          # 這次排程「原本屬於哪一天」：GitHub 建立時間往回減 7 小時 23 分（最早那個 cron 的 UTC 時間）再取日期。
+          # 不看實際啟動日期，所以拖過半夜（延遲 23 小時內）也不會算成隔天。改 cron 時間時這裡要一起改
+          offset=$((7*3600 + 23*60))
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          plan=$(date -u -d "@$(( $(date -u -d "$created" +%s) - offset ))" +%F)
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
           n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow weather.yml --event schedule --status success --limit 20 \
             --json databaseId,createdAt \
-            --jq "[.[] | select(.databaseId != ${{ github.run_id }}) | select((.createdAt | fromdateiso8601 + 28800 | strftime(\"%Y-%m-%d\")) == \"$today\")] | length")
-          echo "台灣今天 $today 已成功執行 $n 次"
-          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "今天已推過，跳過"; fi
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID) | select((.createdAt | fromdateiso8601 - $offset | strftime(\"%Y-%m-%d\")) == \"$plan\")] | length")
+          echo "這次排程屬於 $plan，該日已成功執行 $n 次"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "$plan 這一班已處理過，跳過"; fi
       - name: 發送天氣日報
         if: steps.dup.outputs.skip != 'true'
         run: python3 weather_report.py
         env:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          PLAN_DATE: ${{ steps.dup.outputs.plan }}
           SKIP_WAIT: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
