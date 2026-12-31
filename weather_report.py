@@ -293,7 +293,8 @@ def retry_key():
 
 def broadcast_line(token, message, dry=False):
     """dry=True 時只請 LINE 檢查卡片格式，不送出、不佔額度。
-    回傳 True＝已送出；False＝LINE 回覆今天這則已送過（409），沒有再送。"""
+    回傳 True＝已送出；False＝重試時已超過推送時間，放棄。
+    第一次送就被 LINE 以「編號已用過」（409）擋下＝今晚這則沒送出，標成失敗（2026-12-31 加；12/30 發生過卻顯示成功）。"""
     body = json.dumps({"messages": [message]}).encode("utf-8")
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
     if not dry:  # LINE 的格式檢查不支援重試編號，只在真的送出時加
@@ -309,8 +310,12 @@ def broadcast_line(token, message, dry=False):
             return True
         except urllib.error.HTTPError as e:
             if e.code == 409:
-                print("LINE 回覆：今天的天氣報報已經送過（重試編號相同），不再重送")
-                return False
+                if attempt == 2:  # 第一次其實 LINE 已收到，只是回覆沒傳回來
+                    print("LINE 回覆：第一次送出時已收到，不再重送")
+                    return True
+                print("::error::天氣報報沒有送出：LINE 說今天的防重複編號已經用過，把這次擋下了。"
+                      "請查今天稍早是哪一次執行用掉編號")
+                sys.exit(1)
             print(f"第 {attempt} 次請求失敗：{e} {e.read().decode('utf-8', 'replace')}", file=sys.stderr)
             if attempt == 2:
                 raise
